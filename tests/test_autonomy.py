@@ -83,6 +83,19 @@ class VisionTest(unittest.TestCase):
         self.assertEqual(kwargs["model"], "claude-opus-5-5")
         self.assertEqual(kwargs["messages"][0]["content"][0]["type"], "image")
 
+    def test_nvidia_inspector_uses_openai_client_with_nvidia_base_url(self) -> None:
+        from valle.brain.agent.config import AgentConfig
+
+        with patch("openai.OpenAI") as openai_client:
+            inspector = SceneInspector.from_config(
+                AgentConfig(llm_provider="nvidia", nvidia_api_key="nvapi-x")
+            )
+        openai_client.assert_called_once_with(
+            api_key="nvapi-x", base_url="https://integrate.api.nvidia.com/v1"
+        )
+        self.assertEqual(inspector._model, "moonshotai/kimi-k3.1-pro")
+        self.assertEqual(inspector._provider, "openai")
+
     def test_anthropic_refusal_raises(self) -> None:
         client = Mock()
         client.beta.messages.create.return_value = SimpleNamespace(stop_reason="refusal", content=[])

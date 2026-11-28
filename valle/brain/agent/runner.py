@@ -271,6 +271,15 @@ def _build_llm(llm_class: Any, config: AgentConfig) -> Any:
                 "`.venv/bin/pip install -e '.[brain,agent]'`."
             ) from exc
 
+    if config.llm_provider == "nvidia":
+        # NVIDIA's API is OpenAI-compatible.
+        return llm_class(
+            model=config.nvidia_model,
+            provider="openai",
+            api_key=config.nvidia_api_key,
+            base_url=config.nvidia_base_url,
+        )
+
     if _uses_openai_v1_endpoint(config.azure_endpoint):
         return llm_class(
             model=config.azure_deployment,

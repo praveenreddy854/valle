@@ -22,7 +22,7 @@ Valle is a standalone Raspberry Pi robot-car webhook service for Siri Shortcuts.
 
 - **Pi:** Python 3.12, `python3-lgpio` (GPIO backend), `python3-picamera2` (camera), and `requirements.txt`. Set it up with `make install-pi`.
 - **Mac or another computer (optional, for the brain):** Python 3.12 and the `brain`/`agent` extras (PyTorch, transformers, OpenCV, CrewAI). Set them up with `make install-brain-api`.
-- **An LLM provider (optional):** only agent missions and vision checks need one. Choose it with `VALLE_LLM_PROVIDER` (see [Choosing the LLM provider](#choosing-the-llm-provider)).
+- **An LLM provider (optional):** Azure OpenAI, Anthropic Claude or NVIDIA. Only agent missions, vision checks and map-guided seek need one. Choose it with `VALLE_LLM_PROVIDER` (see [Choosing the LLM provider](#choosing-the-llm-provider)).
 - **Network:** the Pi and the brain machine on the same LAN, with the Pi reachable as `rpi.local` (or set `VALLE_PI_BASE_URL` / `VALLE_CAMERA_URL`).
 - **Siri Shortcuts (optional):** an iPhone on the same network.
 
@@ -393,6 +393,7 @@ Agent missions and vision checks (`inspect_scene`) use one LLM provider. Choose 
 | --- | --- | --- |
 | `azure` (default) | `AZURE_API_KEY`, `AZURE_OPENAI_DEPLOYMENT`, and `AZURE_RESOURCE_NAME` or `AZURE_ENDPOINT` | `AZURE_API_VERSION`, `VALLE_VISION_DEPLOYMENT` |
 | `anthropic` | `ANTHROPIC_API_KEY` | `VALLE_ANTHROPIC_MODEL` (default `claude-opus-5-5`), `VALLE_VISION_MODEL` |
+| `nvidia` | `NVIDIA_API_KEY` | `VALLE_NVIDIA_MODEL` (default `moonshotai/kimi-k3.1-pro`), `VALLE_NVIDIA_BASE_URL` (default `https://integrate.api.nvidia.com/v1`), `VALLE_VISION_MODEL` |
 
 Example `.env` for Claude:
 
@@ -402,6 +403,13 @@ ANTHROPIC_API_KEY=sk-ant-...
 ```
 
 With Claude, vision checks return JSON that follows a fixed schema. If Claude refuses a request, Anthropic's server-side fallback retries it on another Claude model.
+
+NVIDIA's API catalog ([build.nvidia.com](https://build.nvidia.com)) is OpenAI-compatible, so Valle calls it through the OpenAI SDK. Vision checks and map-guided seek send camera images, so the model must accept images. The default, `moonshotai/kimi-k3.1-pro`, accepts images and supports tool calling, which agent missions need. To list the models your key can use, run `curl https://integrate.api.nvidia.com/v1/models`.
+
+```dotenv
+VALLE_LLM_PROVIDER=nvidia
+NVIDIA_API_KEY=nvapi-...
+```
 
 ### Mac side: CrewAI agent runner
 

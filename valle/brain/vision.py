@@ -1,4 +1,4 @@
-"""Vision-language scene inspection over Azure OpenAI or Anthropic Claude.
+"""Vision-language scene inspection over Azure OpenAI, Anthropic Claude, or NVIDIA.
 
 Answers state questions an open-vocabulary detector cannot, e.g. "is the
 deadbolt engaged?" or "is the door ajar?". Returns structured JSON.
@@ -30,7 +30,7 @@ _SCHEMA = {
 
 
 class SceneInspector:
-    def __init__(self, client: Any, model: str, provider: str = "azure") -> None:
+    def __init__(self, client: Any, model: str, provider: str = "openai") -> None:
         self._client = client
         self._model = model
         self._provider = provider
@@ -45,6 +45,11 @@ class SceneInspector:
             return cls(client, model, provider="anthropic")
 
         from openai import AzureOpenAI, OpenAI
+
+        if config.llm_provider == "nvidia":
+            model = os.getenv("VALLE_VISION_MODEL") or config.nvidia_model
+            client = OpenAI(api_key=config.nvidia_api_key, base_url=config.nvidia_base_url)
+            return cls(client, model)
 
         model = os.getenv("VALLE_VISION_DEPLOYMENT") or config.azure_deployment
         if "/openai/v1" in config.azure_endpoint:

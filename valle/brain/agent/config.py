@@ -18,6 +18,9 @@ class AgentConfig:
     llm_provider: str = "azure"
     anthropic_api_key: str = ""
     anthropic_model: str = "claude-opus-5-5"
+    nvidia_api_key: str = ""
+    nvidia_model: str = "moonshotai/kimi-k3.1-pro"
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
     max_steps: int = 20
 
     @classmethod
@@ -38,6 +41,11 @@ class AgentConfig:
             llm_provider=os.getenv("VALLE_LLM_PROVIDER", cls.llm_provider).strip().lower(),
             anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", ""),
             anthropic_model=os.getenv("VALLE_ANTHROPIC_MODEL") or cls.anthropic_model,
+            nvidia_api_key=os.getenv("NVIDIA_API_KEY", ""),
+            nvidia_model=os.getenv("VALLE_NVIDIA_MODEL") or cls.nvidia_model,
+            nvidia_base_url=_openai_base_url(
+                os.getenv("VALLE_NVIDIA_BASE_URL") or cls.nvidia_base_url
+            ),
             max_steps=_env_int("VALLE_AGENT_MAX_STEPS", cls.max_steps),
         )
 
@@ -46,8 +54,14 @@ class AgentConfig:
             if not self.anthropic_api_key:
                 raise ValueError("missing required env vars: ANTHROPIC_API_KEY")
             return
+        if self.llm_provider == "nvidia":
+            if not self.nvidia_api_key:
+                raise ValueError("missing required env vars: NVIDIA_API_KEY")
+            return
         if self.llm_provider != "azure":
-            raise ValueError("VALLE_LLM_PROVIDER must be 'azure' or 'anthropic'")
+            raise ValueError(
+                "VALLE_LLM_PROVIDER must be 'azure', 'anthropic', or 'nvidia'"
+            )
         missing = []
         if not self.azure_api_key:
             missing.append("AZURE_API_KEY")
@@ -139,6 +153,13 @@ def _azure_endpoint(deployment: str) -> str:
             f"{deployment}"
         )
     return ""
+
+
+def _openai_base_url(url: str) -> str:
+    # The OpenAI SDK appends /chat/completions itself; accept the full URL too.
+    url = url.rstrip("/")
+    suffix = "/chat/completions"
+    return url[: -len(suffix)] if url.endswith(suffix) else url
 
 
 def _dotenv_path(path: str | None) -> Path | None:
