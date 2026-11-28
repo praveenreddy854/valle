@@ -62,6 +62,20 @@ class AgentRunnerTest(unittest.TestCase):
         self.assertEqual(llm.kwargs["api_key"], "key")
         self.assertNotIn("temperature", llm.kwargs)
 
+    def test_nvidia_provider_uses_openai_compatible_endpoint(self) -> None:
+        config = AgentConfig(llm_provider="nvidia", nvidia_api_key="nvapi-x")
+
+        llm = _build_llm(FakeLLM, config)
+
+        self.assertEqual(llm.kwargs["model"], "moonshotai/kimi-k3.1-pro")
+        self.assertEqual(llm.kwargs["provider"], "openai")
+        self.assertEqual(llm.kwargs["base_url"], "https://integrate.api.nvidia.com/v1")
+        self.assertEqual(llm.kwargs["api_key"], "nvapi-x")
+
+    def test_nvidia_provider_requires_api_key(self) -> None:
+        with self.assertRaisesRegex(ValueError, "NVIDIA_API_KEY"):
+            AgentConfig(llm_provider="nvidia").validate()
+
     def test_anthropic_provider_requires_api_key(self) -> None:
         with self.assertRaisesRegex(ValueError, "ANTHROPIC_API_KEY"):
             AgentConfig(llm_provider="anthropic").validate()

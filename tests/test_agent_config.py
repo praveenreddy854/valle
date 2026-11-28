@@ -73,6 +73,24 @@ class AgentConfigTest(unittest.TestCase):
         self.assertEqual(config.azure_deployment, "gpt-4o-mini")
         config.validate()
 
+    def test_nvidia_base_url_accepts_full_chat_completions_url(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "VALLE_DOTENV_PATH": "/nonexistent",
+                "VALLE_LLM_PROVIDER": "nvidia",
+                "NVIDIA_API_KEY": "nvapi-x",
+                "VALLE_NVIDIA_BASE_URL": "https://integrate.api.nvidia.com/v1/chat/completions",
+                "VALLE_NVIDIA_MODEL": "google/gemma-3-12b-it",
+            },
+            clear=True,
+        ):
+            config = AgentConfig.from_env()
+
+        self.assertEqual(config.nvidia_base_url, "https://integrate.api.nvidia.com/v1")
+        self.assertEqual(config.nvidia_model, "google/gemma-3-12b-it")
+        config.validate()
+
     def test_config_accepts_common_azure_openai_aliases(self) -> None:
         with patch.dict(
             os.environ,
