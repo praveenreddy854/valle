@@ -10,6 +10,11 @@ import json
 import os
 from typing import Any
 
+# A robot waiting on the LLM is frozen: fail inside the default 60s seek budget
+# instead of the SDK default (10 min timeout x 3 attempts).
+_OPENAI_TIMEOUT_SECONDS = 45.0
+_OPENAI_MAX_RETRIES = 0
+
 _SYSTEM = (
     "You inspect a single photo from a small home robot's low camera. Answer the "
     "question strictly from what is visible. Reply with JSON only: "
@@ -48,18 +53,30 @@ class SceneInspector:
 
         if config.llm_provider == "nvidia":
             model = os.getenv("VALLE_VISION_MODEL") or config.nvidia_model
-            client = OpenAI(api_key=config.nvidia_api_key, base_url=config.nvidia_base_url)
+            client = OpenAI(
+                api_key=config.nvidia_api_key,
+                base_url=config.nvidia_base_url,
+                timeout=_OPENAI_TIMEOUT_SECONDS,
+                max_retries=_OPENAI_MAX_RETRIES,
+            )
             return cls(client, model)
 
         model = os.getenv("VALLE_VISION_DEPLOYMENT") or config.azure_deployment
         if "/openai/v1" in config.azure_endpoint:
-            client = OpenAI(api_key=config.azure_api_key, base_url=config.azure_endpoint)
+            client = OpenAI(
+                api_key=config.azure_api_key,
+                base_url=config.azure_endpoint,
+                timeout=_OPENAI_TIMEOUT_SECONDS,
+                max_retries=_OPENAI_MAX_RETRIES,
+            )
         else:
             base = config.azure_endpoint.split("/openai/")[0]
             client = AzureOpenAI(
                 api_key=config.azure_api_key,
                 azure_endpoint=base,
                 api_version=config.azure_api_version,
+                timeout=_OPENAI_TIMEOUT_SECONDS,
+                max_retries=_OPENAI_MAX_RETRIES,
             )
         return cls(client, model)
 
