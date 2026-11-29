@@ -44,6 +44,8 @@ class RoomMapStore:
         came_from: str | None = None,
         came_heading: str | None = None,
         searched_for: str = "",
+        obstacles: dict[str, str] | None = None,
+        landmarks: list[str] = (),
     ) -> dict[str, Any]:
         """Record a new place; link it from the place the robot drove out of."""
         place = {
@@ -52,6 +54,8 @@ class RoomMapStore:
             "views": {h: views.get(h, "") for h in HEADINGS},
             "openings": [h for h in openings if h in HEADINGS],
             "explored": [],
+            "obstacles": {h: v for h, v in (obstacles or {}).items() if h in HEADINGS and v},
+            "landmarks": [str(x) for x in landmarks if x],
             "searched_for": [searched_for] if searched_for else [],
             "visited_at": _now(),
         }
@@ -66,13 +70,21 @@ class RoomMapStore:
             self._write_locked(data)
         return place
 
-    def match_place(self, place_id: str, *, searched_for: str = "") -> None:
-        """The LLM recognised a known place: refresh it instead of adding a duplicate."""
+    def match_place(
+        self, place_id: str, *, searched_for: str = "", openings: list[str] = ()
+    ) -> None:
+        """The LLM recognised a known place: refresh it instead of adding a duplicate.
+
+        ``openings`` must already be in the place's stored frame; new ones are merged.
+        """
         with self._lock:
             data = self._read_locked()
             for place in data["places"]:
                 if place["id"] == place_id:
                     place["visited_at"] = _now()
+                    for h in openings:
+                        if h in HEADINGS and h not in place["openings"]:
+                            place["openings"].append(h)
                     if searched_for and searched_for not in place["searched_for"]:
                         place["searched_for"].append(searched_for)
             self._write_locked(data)
@@ -85,6 +97,33 @@ class RoomMapStore:
             ):
                 data["links"].append({"from": from_id, "heading": heading, "to": to_id})
             _mark_explored(data, from_id, heading)
+            self._write_locked(data)
+
+    def add_sightings(self, place_id: str, sightings: list[dict[str, Any]]) -> None:
+        """Save auto-labelled objects seen at a place (headings in its stored frame).
+
+        One entry per (label, heading): a repeat sighting refreshes it.
+        """
+        with self._lock:
+            data = self._read_locked()
+            for place in data["places"]:
+                if place["id"] != place_id:
+                    continue
+                saved = place.setdefault("sightings", [])
+                for s in sightings:
+                    if s.get("heading") not in HEADINGS or not s.get("label"):
+                        continue
+                    entry = {
+                        "label": str(s["label"]),
+                        "heading": s["heading"],
+                        "score": round(float(s.get("score", 0.0)), 3),
+                        "seen_at": _now(),
+                    }
+                    saved[:] = [
+                        x for x in saved
+                        if (x["label"], x["heading"]) != (entry["label"], entry["heading"])
+                    ]
+                    saved.append(entry)
             self._write_locked(data)
 
     def mark_explored(self, place_id: str, heading: str) -> None:
@@ -126,6 +165,19 @@ def map_prompt(data: dict[str, Any]) -> str:
             f" | explored={','.join(place['explored']) or '-'}"
             f" | searched_for={','.join(place['searched_for']) or '-'}"
         )
+        seen = place.get("sightings") or []
+        if seen:
+            lines.append(
+                "    seen: " + ", ".join(f"{s['label']}@{s['heading']}" for s in seen[:12])
+            )
+        obstacles = place.get("obstacles") or {}
+        if obstacles or place.get("landmarks"):
+            lines.append(
+                "    blocked: "
+                + (", ".join(f"{h}={obstacles[h]}" for h in HEADINGS if obstacles.get(h)) or "-")
+                + " | landmarks: "
+                + (", ".join(place.get("landmarks") or []) or "-")
+            )
         views = place.get("views") or {}
         lines.append(
             "    views: "

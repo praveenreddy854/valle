@@ -97,7 +97,7 @@ class MapSeek:
         try:
             while not self._expired():
                 with get_tracer(__name__).start_as_current_span("brain.seek.waypoint") as span:
-                    views, hit = self._spin_scan(frames, object_query)
+                    views, hit, blocked = self._spin_scan(frames, object_query)
                     if hit is not None:
                         result.update(found=True, reason="found", **hit)
                         break
@@ -107,8 +107,15 @@ class MapSeek:
                     if self._expired():
                         break
                     plan = self._planner.plan(
-                        views, object_query, came_from=came_from, came_heading=came_heading
+                        views,
+                        object_query,
+                        came_from=came_from,
+                        came_heading=came_heading,
+                        blocked=blocked,
                     )
+                    sightings = self._annotate(views)
+                    if sightings:
+                        self._planner.record_sightings(plan, sightings)
                     span.set_attribute("place.id", plan.place_id)
                     span.set_attribute("place.new", plan.is_new_place)
                     span.set_attribute("next_heading", plan.next_heading)
@@ -116,6 +123,8 @@ class MapSeek:
                         {
                             "place_id": plan.place_id,
                             "summary": plan.summary,
+                            "openings": plan.openings,
+                            "sightings": sightings,
                             "new": plan.is_new_place,
                             "next_heading": plan.next_heading,
                             "reason": plan.reason,
@@ -153,9 +162,11 @@ class MapSeek:
 
     def _spin_scan(
         self, frames: FrameReader, query: str
-    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-        """Capture ahead/right/behind/left; return views and a detection hit if any."""
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, bool]]:
+        """Capture ahead/right/behind/left; return views, a detection hit if any,
+        and which headings the depth model sees as blocked straight ahead."""
         views: dict[str, Any] = {}
+        blocked: dict[str, bool] = {}
         session = self._start_session()
         try:
             for index, heading in enumerate(HEADINGS):
@@ -163,16 +174,18 @@ class MapSeek:
                     self._pivot(session, RIGHT, 1)
                 image = self._settled_frame(frames)
                 if image is None:
-                    return views, None
+                    return views, None, blocked
                 hit = self._detect(image, query)
                 if hit is not None:
-                    return views, {**hit, "heading": heading}
+                    return views, {**hit, "heading": heading}, blocked
                 views[heading] = image
+                strips = reduce_to_strips(self._depth.infer(image), self._layout)
+                blocked[heading] = strips.center >= self._brain.blocked_threshold
             # Turn back to face "ahead" so headings stay meaningful for the plan.
             self._pivot(session, RIGHT, 1)
         finally:
             self._stop_session(session)
-        return views, None
+        return views, None, blocked
 
     def _drive_leg(self, frames: FrameReader, query: str, heading: str) -> dict[str, Any] | None:
         session = self._start_session()
@@ -220,6 +233,8 @@ class MapSeek:
     # ---- helpers ------------------------------------------------------------
 
     def _detect(self, image: Any, query: str) -> dict[str, Any] | None:
+        if not query:  # scouting: map only, nothing to detect
+            return None
         detections = self._detector.detect(image, query)
         top = max((d["score"] for d in detections), default=0.0)
         telemetry.record_detection_score("seek", float(top))
@@ -231,6 +246,29 @@ class MapSeek:
                     "box": detection["box"],
                 }
         return None
+
+    def _annotate(self, views: dict[str, Any]) -> list[dict[str, Any]]:
+        """Auto-label household objects in each scan view (current-scan headings)."""
+        labels = list(getattr(self._find, "annotate_labels", ()) or ())
+        if not labels:
+            return []
+        found: list[dict[str, Any]] = []
+        for heading, image in views.items():
+            try:
+                detections = self._detector.detect(image, labels)
+            except Exception:
+                log.exception("annotation failed")
+                return found
+            best: dict[str, float] = {}
+            for d in detections:
+                score = float(d.get("score", 0.0))
+                if score >= self._find.annotate_score and score > best.get(d["label"], 0.0):
+                    best[d["label"]] = score
+            found.extend(
+                {"label": label, "heading": heading, "score": score}
+                for label, score in best.items()
+            )
+        return found
 
     def _pivot(self, session: str, direction: str, quarter_turns: int) -> None:
         for _ in range(quarter_turns):

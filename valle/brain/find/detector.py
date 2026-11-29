@@ -46,7 +46,7 @@ class Detector:
         )
 
     def detect(
-        self, image_bgr: np.ndarray, query: str
+        self, image_bgr: np.ndarray, query: str | list[str]
     ) -> list[dict[str, Any]]:
         if self._pipeline is None:
             self.load()
@@ -54,7 +54,7 @@ class Detector:
 
         rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
         pil = Image.fromarray(rgb)
-        results = self._pipeline(pil, candidate_labels=[query])
+        results = self._pipeline(pil, candidate_labels=[query] if isinstance(query, str) else list(query))
         kept = [
             {
                 "score": round(float(r["score"]), 3),

@@ -23,6 +23,8 @@ def _reply(**overrides):
         "summary": "living room",
         "views": VIEWS,
         "openings": ["ahead", "left"],
+        "obstacles": {"ahead": "", "right": "sofa", "behind": "wall", "left": ""},
+        "landmarks": ["grey couch", "doorway"],
         "object_heading": "none",
         "heading_offset": 0,
         "next_heading": "left",
@@ -124,6 +126,64 @@ class WaypointPlannerTest(unittest.TestCase):
         self.assertIn("ahead=hall", prompt)
         self.assertIn("left=door", prompt)
 
+    def test_arrival_links_back_to_previous_place(self) -> None:
+        start = self.store.add_place(summary="hall", views=VIEWS, openings=["ahead"])
+        self.inspector.ask_json.return_value = _reply()
+        plan = WaypointPlanner(self.inspector, self.store).plan(
+            dict(VIEWS), "toy", came_from=start["id"], came_heading="ahead"
+        )
+        data = self.store.get()
+        self.assertIn({"from": plan.place_id, "heading": "behind", "to": start["id"]}, data["links"])
+        new = next(p for p in data["places"] if p["id"] == plan.place_id)
+        self.assertEqual(new["explored"], ["behind"])
+
+    def test_revisit_merges_openings_and_back_link_in_stored_frame(self) -> None:
+        known = self.store.add_place(summary="kitchen", views=VIEWS, openings=["ahead"])
+        start = self.store.add_place(summary="hall", views=VIEWS, openings=["right"])
+        # Current "left" is stored "ahead"; current "behind" is stored "left".
+        self.inspector.ask_json.return_value = _reply(
+            matched_place_id=known["id"], heading_offset=1, openings=["ahead", "left"]
+        )
+        WaypointPlanner(self.inspector, self.store).plan(
+            dict(VIEWS), "toy", came_from=start["id"], came_heading="right"
+        )
+        data = self.store.get()
+        kitchen = next(p for p in data["places"] if p["id"] == known["id"])
+        self.assertEqual(kitchen["openings"], ["ahead", "right"])
+        self.assertIn({"from": known["id"], "heading": "left", "to": start["id"]}, data["links"])
+
+    def test_no_back_link_when_robot_stayed_at_same_place(self) -> None:
+        known = self.store.add_place(summary="kitchen", views=VIEWS, openings=["ahead"])
+        self.inspector.ask_json.return_value = _reply(matched_place_id=known["id"])
+        WaypointPlanner(self.inspector, self.store).plan(
+            dict(VIEWS), "toy", came_from=known["id"], came_heading="ahead"
+        )
+        self.assertEqual(self.store.get()["links"], [])
+
+    def test_scout_records_obstacles_and_landmarks(self) -> None:
+        self.inspector.ask_json.return_value = _reply()
+        WaypointPlanner(self.inspector, self.store).plan(
+            dict(VIEWS), "", came_from=None, came_heading=None
+        )
+        place = self.store.get()["places"][0]
+        self.assertEqual(place["obstacles"], {"right": "sofa", "behind": "wall"})
+        self.assertEqual(place["landmarks"], ["grey couch", "doorway"])
+        self.assertEqual(place["searched_for"], [])
+        prompt = self.inspector.ask_json.call_args.args[1]
+        self.assertIn("Scouting", prompt)
+        self.assertIn("blocked: right=sofa, behind=wall", map_prompt(self.store.get()))
+
+    def test_depth_blocked_heading_overrides_llm(self) -> None:
+        self.inspector.ask_json.return_value = _reply(next_heading="left")
+        plan = WaypointPlanner(self.inspector, self.store).plan(
+            dict(VIEWS), "", came_from=None, came_heading=None,
+            blocked={"ahead": False, "right": True, "behind": True, "left": True},
+        )
+        self.assertEqual(plan.openings, ["ahead"])
+        self.assertEqual(plan.next_heading, "ahead")
+        prompt = self.inspector.ask_json.call_args.args[1]
+        self.assertIn("left=blocked", prompt)
+
     def test_unknown_match_id_and_bad_heading_are_sanitised(self) -> None:
         self.inspector.ask_json.return_value = _reply(matched_place_id="zzz", next_heading="up")
         plan = WaypointPlanner(self.inspector, self.store).plan(
@@ -170,6 +230,7 @@ class MapSeekTest(unittest.TestCase):
         client = Mock()
         client.start.return_value = {"session_id": "s1"}
         depth = Mock()
+        depth.infer.return_value = np.zeros((10, 10), np.float32)
         seek = MapSeek(
             brain_config=BrainConfig(),
             find_config=FindConfig(seek_leg_seconds=0.0),
@@ -243,6 +304,70 @@ class MapSeekTest(unittest.TestCase):
         # Four quarter turns: three between views and one back to "ahead".
         turns = [c for c in client.drive.call_args_list if c.kwargs["direction"] == "right"]
         self.assertEqual(len(turns), 4)
+
+    def test_scout_skips_target_detection_and_passes_depth_blocked(self) -> None:
+        detector = Mock()
+        detector.detect.return_value = []
+        planner = Mock()
+        planner.plan.return_value = SimpleNamespace(
+            place_id="p1", is_new_place=True, summary="room", openings=[],
+            object_heading="none", next_heading="done", reason="mapped",
+        )
+        seek, _client = self._seek(planner, detector)
+        result = seek.run(object_query="", max_seconds=30)
+        self.assertEqual(result["reason"], "explored")
+        # Only annotation calls (a label list), never a target-object query.
+        for call in detector.detect.call_args_list:
+            self.assertIsInstance(call.args[1], list)
+        blocked = planner.plan.call_args.kwargs["blocked"]
+        self.assertEqual(blocked, {h: False for h in VIEWS})
+
+    def test_scan_sightings_are_saved_via_planner(self) -> None:
+        detector = Mock()
+
+        def detect(image, query):
+            if isinstance(query, list):
+                return [
+                    {"score": 0.6, "label": "chair", "box": {}},
+                    {"score": 0.4, "label": "chair", "box": {}},
+                    {"score": 0.1, "label": "shoe", "box": {}},
+                ]
+            return []
+
+        detector.detect.side_effect = detect
+        planner = Mock()
+        planner.plan.return_value = SimpleNamespace(
+            place_id="p1", is_new_place=True, summary="room", openings=[],
+            object_heading="none", next_heading="done", reason="mapped",
+        )
+        seek, _client = self._seek(planner, detector)
+        result = seek.run(object_query="", max_seconds=30)
+        sightings = planner.record_sightings.call_args.args[1]
+        self.assertEqual(len(sightings), 4)  # one chair per heading, low-score shoe dropped
+        self.assertEqual({s["label"] for s in sightings}, {"chair"})
+        self.assertEqual(result["waypoints"][0]["sightings"], sightings)
+
+
+class SightingsStoreTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._dir = tempfile.TemporaryDirectory()
+        self.store = RoomMapStore(Path(self._dir.name) / "map.json")
+
+    def tearDown(self) -> None:
+        self._dir.cleanup()
+
+    def test_sightings_dedupe_and_rotate_to_place_frame(self) -> None:
+        place = self.store.add_place(summary="kitchen", views=VIEWS, openings=[])
+        inspector = Mock()
+        planner = WaypointPlanner(inspector, self.store)
+        plan = SimpleNamespace(place_id=place["id"], to_place_frame=lambda h: {"ahead": "right"}.get(h, h))
+        planner.record_sightings(plan, [{"label": "chair", "heading": "ahead", "score": 0.5}])
+        planner.record_sightings(plan, [{"label": "chair", "heading": "ahead", "score": 0.7}])
+        saved = self.store.get()["places"][0]["sightings"]
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["heading"], "right")
+        self.assertEqual(saved[0]["score"], 0.7)
+        self.assertIn("seen: chair@right", map_prompt(self.store.get()))
 
 
 if __name__ == "__main__":

@@ -173,6 +173,55 @@ class FindServer:
         response.pop("id", None)
         return response
 
+    def handle_scout_request(
+        self, *, max_seconds: float | None = None, speed: float | None = None
+    ) -> dict[str, Any]:
+        """Explore with no target object, recording walls, obstacles and landmarks."""
+        try:
+            return self._map_seek().run(
+                object_query="",
+                max_seconds=(
+                    max_seconds
+                    if max_seconds is not None
+                    else self._config.seek_default_max_seconds
+                ),
+                speed=speed,
+            )
+        except Exception as exc:
+            log.exception("scout failed")
+            return {"error": f"scout failed: {exc}"}
+
+    def world_stream(self, *, max_seconds: float) -> Any:
+        """MJPEG of the camera with depth heat-map, clearance and labelled objects."""
+        from ..frames import FrameReader
+        from ..policy import StripLayout
+        from ..world_view import annotate_frame, best_per_label, mjpeg_stream
+
+        b = self._brain_config
+        layout = StripLayout(
+            left_strip_end=b.left_strip_end,
+            right_strip_start=b.right_strip_start,
+            top_crop=b.top_crop,
+            bottom_crop=b.bottom_crop,
+        )
+        labels = list(self._config.annotate_labels)
+        self._depth.load()
+
+        def process(image: np.ndarray) -> np.ndarray:
+            detections = self._detector.detect(image, labels) if labels else []
+            return annotate_frame(
+                image,
+                self._depth.infer(image),
+                best_per_label(detections, self._config.annotate_score),
+                layout,
+                b.blocked_threshold,
+            )
+
+        # The Pi turns the camera on per request and ends the stream after the cap.
+        sep = "&" if "?" in b.camera_url else "?"
+        frames = FrameReader(f"{b.camera_url}{sep}max_seconds={max_seconds:g}")
+        return mjpeg_stream(frames, process, max_seconds=max_seconds)
+
     def _seek_loop(self) -> Any:
         if self._config.seek_mode == "map":
             return self._map_seek()

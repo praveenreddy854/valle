@@ -32,6 +32,12 @@ class FindConfig:
     # Longest forward leg between waypoints.
     seek_leg_seconds: float = 6.0
     seek_planner_effort: str = "low"
+    # Household objects auto-labelled in scan views and the live world view.
+    annotate_labels: tuple[str, ...] = (
+        "chair", "table", "sofa", "bed", "door", "stairs", "shoe", "bag",
+        "toy", "ball", "cable", "plant", "pet bowl", "laundry basket",
+    )
+    annotate_score: float = 0.25
 
     @classmethod
     def from_env(cls) -> "FindConfig":
@@ -62,6 +68,12 @@ class FindConfig:
             seek_planner_effort=os.getenv(
                 "VALLE_SEEK_PLANNER_EFFORT", cls.seek_planner_effort
             ).strip().lower(),
+            annotate_labels=tuple(
+                x.strip()
+                for x in os.getenv("VALLE_ANNOTATE_LABELS", ",".join(cls.annotate_labels)).split(",")
+                if x.strip()
+            ),
+            annotate_score=_env_float("VALLE_ANNOTATE_SCORE", cls.annotate_score),
         )
 
 
