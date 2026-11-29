@@ -16,7 +16,11 @@ _SYSTEM = (
     "(a doorway, hallway, or floor gap the robot can drive through), and pick the "
     "next heading to explore. Prefer unexplored openings and areas not yet "
     "searched for this object; if the object is visible, say which heading. "
-    "Use 'done' only if every reachable opening has been explored.\n"
+    "Use 'done' only if every reachable opening has been explored. When "
+    "scouting (no object), the goal is to map the home: for each heading "
+    "without an opening say what blocks it (e.g. 'wall', 'sofa', 'closed "
+    "door'), and list notable landmarks (doors, furniture, stairs, hazards). "
+    "A depth sensor check is given per heading; treat 'blocked' as no opening.\n"
     "Headings in your reply (openings, object_heading, next_heading, views) "
     "are relative to the robot's CURRENT scan. Each known place's views, "
     "openings, and explored lists use the frame of that place's first visit. "
@@ -44,6 +48,14 @@ _SCHEMA = {
             "additionalProperties": False,
         },
         "openings": {"type": "array", "items": {"type": "string", "enum": list(HEADINGS)}},
+        "obstacles": {
+            "type": "object",
+            "properties": {h: {"type": "string"} for h in HEADINGS},
+            "required": list(HEADINGS),
+            "additionalProperties": False,
+            "description": "What blocks each heading, or empty string if open.",
+        },
+        "landmarks": {"type": "array", "items": {"type": "string"}},
         "object_heading": {
             "type": "string",
             "enum": [*HEADINGS, "none"],
@@ -63,6 +75,8 @@ _SCHEMA = {
         "summary",
         "views",
         "openings",
+        "obstacles",
+        "landmarks",
         "object_heading",
         "heading_offset",
         "next_heading",
@@ -100,6 +114,13 @@ class WaypointPlanner:
         self._store = store
         self._effort = effort
 
+    def record_sightings(self, plan: WaypointPlan, sightings: list[dict[str, Any]]) -> None:
+        """Save scan sightings on the plan's place, converted to its stored frame."""
+        self._store.add_sightings(
+            plan.place_id,
+            [{**s, "heading": plan.to_place_frame(s["heading"])} for s in sightings],
+        )
+
     def plan(
         self,
         views: dict[str, Any],
@@ -107,11 +128,19 @@ class WaypointPlanner:
         *,
         came_from: str | None,
         came_heading: str | None,
+        blocked: dict[str, bool] | None = None,
     ) -> WaypointPlan:
         data = self._store.get()
         headings = [h for h in HEADINGS if h in views]
+        blocked = blocked or {}
+        depth_line = ""
+        if blocked:
+            depth_line = "Depth check: " + ", ".join(
+                f"{h}={'blocked' if blocked.get(h) else 'clear'}" for h in headings
+            ) + "\n"
+        goal = f"Searching for: {object_query}" if object_query else "Scouting: map the home"
         prompt = (
-            f"Searching for: {object_query}\n"
+            f"{goal}\n{depth_line}"
             f"The robot arrived here by driving {came_heading or 'nowhere (start)'}"
             f" from place {came_from or '-'}.\n\n{map_prompt(data)}"
         )
@@ -126,11 +155,22 @@ class WaypointPlanner:
 
         known_ids = {p["id"] for p in data["places"]}
         matched = str(reply.get("matched_place_id") or "")
-        openings = [h for h in reply.get("openings") or [] if h in HEADINGS]
+        # Depth is the ground truth for "too close to drive": never keep a blocked opening.
+        openings = [
+            h for h in reply.get("openings") or [] if h in HEADINGS and not blocked.get(h)
+        ]
+        obstacles = {
+            h: str(v) for h, v in (reply.get("obstacles") or {}).items() if h in HEADINGS and v
+        }
+        landmarks = [str(x) for x in reply.get("landmarks") or [] if x]
         offset = reply.get("heading_offset")
         offset = offset if isinstance(offset, int) and 0 <= offset < 4 else 0
         if matched in known_ids:
-            self._store.match_place(matched, searched_for=object_query)
+            self._store.match_place(
+                matched,
+                searched_for=object_query,
+                openings=[rotate_heading(h, offset) for h in openings],
+            )
             if came_from and came_heading:
                 self._store.link(came_from, came_heading, matched)
             place_id, is_new = matched, False
@@ -142,10 +182,17 @@ class WaypointPlanner:
                 came_from=came_from,
                 came_heading=came_heading,
                 searched_for=object_query,
+                obstacles=obstacles,
+                landmarks=landmarks,
             )
             place_id, is_new, offset = place["id"], True, 0
+        if came_from and came_heading and came_from != place_id:
+            # Each leg drives straight ahead, so "behind" leads back where it came from.
+            self._store.link(place_id, rotate_heading("behind", offset), came_from)
 
         next_heading = str(reply.get("next_heading") or "done")
+        if next_heading in blocked and blocked[next_heading]:
+            next_heading = openings[0] if openings else "done"
         if next_heading not in (*HEADINGS, "done"):
             next_heading = "done"
         object_heading = str(reply.get("object_heading") or "none")

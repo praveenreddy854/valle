@@ -533,6 +533,32 @@ curl    "http://127.0.0.1:8090/map"      # view the map
 curl -X DELETE "http://127.0.0.1:8090/map"  # reset it, e.g. after moving furniture
 ```
 
+#### Scouting (pre-map)
+
+Scout explores with no target object to build the map before any seek. At each stop the depth model checks which of the four headings are blocked (a blocked heading is never treated as an opening), and the LLM records what blocks each direction (wall, sofa, closed door) and notable landmarks (doors, furniture, stairs). It ends when every opening is explored or time runs out.
+
+```bash
+curl -X POST "http://127.0.0.1:8090/scout" \
+  -H "content-type: application/json" \
+  -d '{"max_seconds": 600}'
+```
+
+Scout always uses the room map, even with `VALLE_SEEK_MODE=reflex`, so it needs an LLM provider.
+
+#### World view and object labels
+
+Open `http://127.0.0.1:8090/portal/world` for:
+
+- **Live view:** the camera with a depth heat-map (red = close), the left/center/right clearance bars the reflex uses, and boxes around recognised household objects. It runs the depth model and detector on the brain, so it updates a few times a second and stops after 60 s.
+- **Room map:** places as a graph laid out by the heading that links them (approximate, since there is no odometry), with red marks on blocked headings. Click a place to see its views, openings, obstacles, landmarks and objects seen.
+
+During seek and scout, every scan view is auto-labelled and the objects are saved on that place in the map (`sightings`), so later LLM planning knows what is where.
+
+| Environment variable | Default | Meaning |
+| --- | --- | --- |
+| `VALLE_ANNOTATE_LABELS` | chair, table, sofa, bed, door, stairs, shoe, bag, toy, ball, cable, plant, pet bowl, laundry basket | Comma-separated objects to label |
+| `VALLE_ANNOTATE_SCORE` | `0.25` | Minimum detector score to save or draw a label |
+
 Map-guided seek needs an LLM provider. Each waypoint costs one vision call, which takes a few seconds while the motors are stopped. Set `VALLE_SEEK_MODE=reflex` to use the old wander-and-detect seek, which needs no LLM.
 
 | Environment variable | Default | Meaning |

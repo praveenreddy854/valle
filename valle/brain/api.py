@@ -143,6 +143,25 @@ def create_app(
                 return _error(str(result["error"]), status=503)
             return jsonify({"ok": True, **result})
 
+    @app.post("/scout")
+    def scout() -> Any:
+        body = _json_body()
+        with get_tracer(__name__).start_as_current_span("brain.scout") as span:
+            try:
+                max_seconds = _optional_float(body, "max_seconds")
+                speed = _optional_float(body, "speed")
+                result = borrow_motor_session(
+                    lambda: services.scout(max_seconds=max_seconds, speed=speed)
+                )
+            except ValueError as exc:
+                return _error(str(exc), status=400)
+            except RuntimeError as exc:
+                return _error(str(exc), status=503)
+            _set_result_attributes(span, result, ("reason", "elapsed_seconds"))
+            if result.get("error"):
+                return _error(str(result["error"]), status=503)
+            return jsonify({"ok": True, **result})
+
     @app.get("/runs")
     def list_runs() -> Any:
         try:
@@ -240,6 +259,26 @@ def create_app(
             return _error("mission not found", status=404)
         return jsonify({"ok": True, "mission": entry})
 
+    @app.get("/portal/world")
+    def world_page() -> Any:
+        from .world_page import WORLD_HTML
+
+        return WORLD_HTML
+
+    @app.get("/portal/world.mjpg")
+    def world_stream() -> Any:
+        from flask import Response
+
+        try:
+            seconds = min(max(float(request.args.get("seconds", "60")), 1.0), 600.0)
+        except ValueError:
+            return _error("seconds must be a number", status=400)
+        try:
+            stream = services.world_stream(max_seconds=seconds)
+        except RuntimeError as exc:
+            return _error(str(exc), status=503)
+        return Response(stream, content_type="multipart/x-mixed-replace; boundary=FRAME")
+
     @app.get("/portal/home")
     def home_page() -> Any:
         from .home_page import HOME_HTML
@@ -276,6 +315,12 @@ class BrainApiServices:
             max_seconds=max_seconds,
             speed=speed,
         )
+
+    def scout(self, *, max_seconds: float | None, speed: float | None) -> dict[str, Any]:
+        return self._server().handle_scout_request(max_seconds=max_seconds, speed=speed)
+
+    def world_stream(self, *, max_seconds: float) -> Any:
+        return self._server().world_stream(max_seconds=max_seconds)
 
     def _server(self) -> Any:
         if self._find_server is None:
