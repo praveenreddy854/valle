@@ -10,9 +10,9 @@ import json
 import os
 from typing import Any
 
-# A robot waiting on the LLM is frozen: fail inside the default 60s seek budget
+# A robot waiting on the LLM is frozen: fail well before the gateway 504 (~5 min)
 # instead of the SDK default (10 min timeout x 3 attempts).
-_OPENAI_TIMEOUT_SECONDS = 45.0
+_OPENAI_TIMEOUT_SECONDS = 120.0
 _OPENAI_MAX_RETRIES = 0
 
 _SYSTEM = (

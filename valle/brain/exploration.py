@@ -192,7 +192,9 @@ class WaypointPlanner:
 
         next_heading = str(reply.get("next_heading") or "done")
         if next_heading in blocked and blocked[next_heading]:
-            next_heading = openings[0] if openings else "done"
+            # Fall back to an LLM opening, then any heading depth sees as clear.
+            clear = [h for h in headings if h in blocked and not blocked[h]]
+            next_heading = (openings or clear or ["done"])[0]
         if next_heading not in (*HEADINGS, "done"):
             next_heading = "done"
         object_heading = str(reply.get("object_heading") or "none")
