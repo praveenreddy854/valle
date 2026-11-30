@@ -184,6 +184,22 @@ class WaypointPlannerTest(unittest.TestCase):
         prompt = self.inspector.ask_json.call_args.args[1]
         self.assertIn("left=blocked", prompt)
 
+    def test_blocked_heading_falls_back_to_depth_clear_heading(self) -> None:
+        self.inspector.ask_json.return_value = _reply(openings=["left"], next_heading="left")
+        plan = WaypointPlanner(self.inspector, self.store).plan(
+            dict(VIEWS), "", came_from=None, came_heading=None,
+            blocked={"ahead": True, "right": True, "behind": False, "left": True},
+        )
+        self.assertEqual(plan.next_heading, "behind")
+
+    def test_all_blocked_is_done(self) -> None:
+        self.inspector.ask_json.return_value = _reply(next_heading="left")
+        plan = WaypointPlanner(self.inspector, self.store).plan(
+            dict(VIEWS), "", came_from=None, came_heading=None,
+            blocked={h: True for h in VIEWS},
+        )
+        self.assertEqual(plan.next_heading, "done")
+
     def test_unknown_match_id_and_bad_heading_are_sanitised(self) -> None:
         self.inspector.ask_json.return_value = _reply(matched_place_id="zzz", next_heading="up")
         plan = WaypointPlanner(self.inspector, self.store).plan(

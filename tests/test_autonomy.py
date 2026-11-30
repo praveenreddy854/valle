@@ -93,7 +93,7 @@ class VisionTest(unittest.TestCase):
         openai_client.assert_called_once_with(
             api_key="nvapi-x",
             base_url="https://integrate.api.nvidia.com/v1",
-            timeout=45.0,
+            timeout=120.0,
             max_retries=0,
         )
         self.assertEqual(inspector._model, "moonshotai/kimi-k3.1-pro")
